@@ -3,12 +3,26 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
 import { getFirestore, collection, doc, setDoc, onSnapshot, query, addDoc, serverTimestamp } from 'firebase/firestore';
 
-// Firebase configuration
-const firebaseConfig = JSON.parse(__firebase_config);
+/**
+ * ГИТХАБ-Д ХУУЛАХАД АНХААРАХ: 
+ * __firebase_config болон __app_id-г өөрийн бодит утгуудаар солих эсвэл 
+ * хүрээлэн буй орчны хувьсагчаас (Environment Variables) авч тохируулна уу.
+ */
+const firebaseConfig = typeof __firebase_config !== 'undefined' 
+  ? JSON.parse(__firebase_config) 
+  : {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
-const appId = typeof __app_id !== 'undefined' ? __app_id : 'russian-app-competition';
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'russian-app-7class';
 
 // PDF болон хичээлийн агуулгын өгөгдөл
 const MASTER_DATA = {
@@ -52,7 +66,7 @@ const MASTER_DATA = {
   ]
 };
 
-// Горимуудын нэр - Сонголт болон Багшийн хяналтад нэг ижил байх ёстой
+// Горимуудын нэр
 const MODE_INFO = {
   1: { title: "Слушай и заполни", sub: "Сонсоод нөхөж бичих", icon: "🎧" },
   2: { title: "Слушай и выбери", sub: "Сонсоод зөв хариултыг сонгох", icon: "🔘" },
@@ -77,12 +91,17 @@ export default function App() {
   const [inputValue, setInputValue] = useState('');
   const [startTime, setStartTime] = useState(null);
 
+  // Firebase Auth Setup
   useEffect(() => {
     const initAuth = async () => {
-      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-        await signInWithCustomToken(auth, __initial_auth_token);
-      } else {
-        await signInAnonymously(auth);
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Auth error:", err);
       }
     };
     initAuth();
@@ -92,13 +111,14 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  // Leaderboard listener
   useEffect(() => {
     if (!user) return;
     const q = collection(db, 'artifacts', appId, 'public', 'data', 'scores');
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
       setLeaderboard(data);
-    }, (err) => console.error(err));
+    }, (err) => console.error("Firestore listener error:", err));
     return () => unsubscribe();
   }, [user]);
 
@@ -123,10 +143,10 @@ export default function App() {
     const pool = [];
     const allItems = [...MASTER_DATA.days, ...MASTER_DATA.subjects, ...MASTER_DATA.actions];
     
-    if (mode === 1) { // Сонсоод нөхөх
+    if (mode === 1) {
         MASTER_DATA.days.forEach(d => pool.push({ q: `Сегодня ...`, a: d.ru, audio: d.ru }));
         MASTER_DATA.subjects.forEach(s => pool.push({ q: `У нас сейчас ...`, a: s.ru, audio: s.ru }));
-    } else if (mode === 2 || mode === 3) { // Сонгох эсвэл Орчуулга
+    } else if (mode === 2 || mode === 3) {
         allItems.forEach(item => {
             let opts = [mode === 2 ? item.ru : item.mn];
             while(opts.length < 3) {
@@ -136,7 +156,7 @@ export default function App() {
             }
             pool.push({ audio: item.ru, a: opts[0], options: opts.sort(() => Math.random() - 0.5) });
         });
-    } else { // Оросоор бичих
+    } else {
         allItems.forEach(item => pool.push({ q: item.mn, a: item.ru }));
     }
 
@@ -176,14 +196,19 @@ export default function App() {
     } else {
       const timeSpent = Math.floor((Date.now() - startTime) / 1000);
       const finalScore = score + (feedback?.type === 'correct' ? 1 : 0);
-      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'scores'), {
-        name: studentInfo.name,
-        grade: studentInfo.grade,
-        score: finalScore,
-        mode: currentMode,
-        timeSpent,
-        timestamp: serverTimestamp()
-      });
+      
+      try {
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'scores'), {
+          name: studentInfo.name,
+          grade: studentInfo.grade,
+          score: finalScore,
+          mode: currentMode,
+          timeSpent,
+          timestamp: serverTimestamp()
+        });
+      } catch (err) {
+        console.error("Error saving score:", err);
+      }
       setView('results');
     }
   };
@@ -279,9 +304,6 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
-              {filteredLeaderboard.length === 0 && (
-                <div className="py-20 text-center text-slate-500 font-bold uppercase tracking-widest">Нет результатов</div>
-              )}
             </div>
           </div>
         </div>
@@ -290,7 +312,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-slate-50 flex flex-col font-sans">
       <nav className="bg-gradient-to-r from-[#0039a6] to-[#d52b1e] p-4 text-white shadow-xl sticky top-0 z-50">
         <div className="max-w-xl mx-auto flex justify-between items-center">
             <div className="flex items-center gap-3">
