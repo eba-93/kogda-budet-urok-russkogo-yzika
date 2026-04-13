@@ -1,0 +1,485 @@
+import React, { useState, useEffect } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, onAuthStateChanged, signInWithCustomToken } from 'firebase/auth';
+import { getFirestore, collection, doc, setDoc, onSnapshot, query, addDoc, serverTimestamp } from 'firebase/firestore';
+
+// Firebase configuration
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'russian-app-competition';
+
+// PDF болон хичээлийн агуулгын өгөгдөл
+const MASTER_DATA = {
+  days: [
+    { ru: "понедельник", mn: "Даваа", in_ru: "в понедельник" },
+    { ru: "вторник", mn: "Мягмар", in_ru: "во вторник" },
+    { ru: "среда", mn: "Лхагва", in_ru: "в среду" },
+    { ru: "четверг", mn: "Пүрэв", in_ru: "в четверг" },
+    { ru: "пятница", mn: "Баасан", in_ru: "в пятницу" },
+    { ru: "суббота", mn: "Бямба", in_ru: "в субботу" },
+    { ru: "воскресенье", mn: "Ням", in_ru: "в воскресенье" }
+  ],
+  subjects: [
+    { ru: "русский язык", mn: "орос хэл" },
+    { ru: "математика", mn: "математик" },
+    { ru: "физика", mn: "физик" },
+    { ru: "химия", mn: "химия" },
+    { ru: "биология", mn: "биологи" },
+    { ru: "история", mn: "түүх" },
+    { ru: "география", mn: "газар зүй" },
+    { ru: "литература", mn: "уран зохиол" },
+    { ru: "информатика", mn: "мэдээлэл зүй" },
+    { ru: "пение", mn: "дуу" },
+    { ru: "рисование", mn: "зураг" },
+    { ru: "физкультура", mn: "биеийн тамир" },
+    { ru: "английский язык", mn: "англи хэл" },
+    { ru: "монгольский язык", mn: "монгол хэл" },
+    { ru: "технология", mn: "технологи" },
+    { ru: "монгольское письмо", mn: "монгол бичиг" },
+    { ru: "ОБЖ", mn: "ОБЖ" }
+  ],
+  actions: [
+    { ru: "идти в школу", mn: "сургууль руу явах" },
+    { ru: "читать книгу", mn: "ном унших" },
+    { ru: "делать уроки", mn: "хичээл хийх" },
+    { ru: "слушать музыку", mn: "хөгжим сонсох" },
+    { ru: "смотреть телевизор", mn: "зурагт үзэх" },
+    { ru: "играть в баскетбол", mn: "сагс тоглох" },
+    { ru: "идти в театр", mn: "театр руу явах" },
+    { ru: "обедать", mn: "үдийн хоол идэх" }
+  ]
+};
+
+// Горимуудын нэр - Сонголт болон Багшийн хяналтад нэг ижил байх ёстой
+const MODE_INFO = {
+  1: { title: "Слушай и заполни", sub: "Сонсоод нөхөж бичих", icon: "🎧" },
+  2: { title: "Слушай и выбери", sub: "Сонсоод зөв хариултыг сонгох", icon: "🔘" },
+  3: { title: "Перевод", sub: "Сонсоод монгол руу орчуулах", icon: "🔄" },
+  4: { title: "Пиши по-русски", sub: "Монгол үгийг оросоор бичих", icon: "✍️" }
+};
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [studentInfo, setStudentInfo] = useState({ name: '', grade: '7-А' });
+  const [view, setView] = useState('login'); 
+  const [leaderboard, setLeaderboard] = useState([]);
+  const [teacherPass, setTeacherPass] = useState('');
+  const [teacherError, setTeacherError] = useState(false);
+  const [teacherFilter, setTeacherFilter] = useState('all'); 
+  
+  const [currentMode, setCurrentMode] = useState(0);
+  const [questions, setQuestions] = useState([]);
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [score, setScore] = useState(0);
+  const [feedback, setFeedback] = useState(null);
+  const [inputValue, setInputValue] = useState('');
+  const [startTime, setStartTime] = useState(null);
+
+  useEffect(() => {
+    const initAuth = async () => {
+      if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+        await signInWithCustomToken(auth, __initial_auth_token);
+      } else {
+        await signInAnonymously(auth);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (u) => {
+      if (u) setUser(u);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = collection(db, 'artifacts', appId, 'public', 'data', 'scores');
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setLeaderboard(data);
+    }, (err) => console.error(err));
+    return () => unsubscribe();
+  }, [user]);
+
+  const speak = (text) => {
+    window.speechSynthesis.cancel();
+    const msg = new SpeechSynthesisUtterance(text);
+    msg.lang = 'ru-RU';
+    msg.rate = 0.8;
+    window.speechSynthesis.speak(msg);
+  };
+
+  const handleTeacherLogin = () => {
+    if (teacherPass === '89062622$@') {
+      setView('teacher');
+      setTeacherError(false);
+    } else {
+      setTeacherError(true);
+    }
+  };
+
+  const startExercise = (mode) => {
+    const pool = [];
+    const allItems = [...MASTER_DATA.days, ...MASTER_DATA.subjects, ...MASTER_DATA.actions];
+    
+    if (mode === 1) { // Сонсоод нөхөх
+        MASTER_DATA.days.forEach(d => pool.push({ q: `Сегодня ...`, a: d.ru, audio: d.ru }));
+        MASTER_DATA.subjects.forEach(s => pool.push({ q: `У нас сейчас ...`, a: s.ru, audio: s.ru }));
+    } else if (mode === 2 || mode === 3) { // Сонгох эсвэл Орчуулга
+        allItems.forEach(item => {
+            let opts = [mode === 2 ? item.ru : item.mn];
+            while(opts.length < 3) {
+                let r = allItems[Math.floor(Math.random()*allItems.length)];
+                let val = mode === 2 ? r.ru : r.mn;
+                if(!opts.includes(val)) opts.push(val);
+            }
+            pool.push({ audio: item.ru, a: opts[0], options: opts.sort(() => Math.random() - 0.5) });
+        });
+    } else { // Оросоор бичих
+        allItems.forEach(item => pool.push({ q: item.mn, a: item.ru }));
+    }
+
+    const selected = pool.sort(() => Math.random() - 0.5).slice(0, 10);
+    setQuestions(selected);
+    setCurrentMode(mode);
+    setCurrentIndex(0);
+    setScore(0);
+    setFeedback(null);
+    setInputValue('');
+    setStartTime(Date.now());
+    setView('exercise');
+    if (selected[0].audio) speak(selected[0].audio);
+  };
+
+  const checkAnswer = (val) => {
+    if (feedback) return;
+    setInputValue(val);
+    const correct = questions[currentIndex].a.toLowerCase().trim();
+    const isCorrect = val.trim().toLowerCase() === correct;
+    
+    if (isCorrect) {
+      setScore(s => s + 1);
+      setFeedback({ type: 'correct', text: 'Правильно! ✅' });
+    } else {
+      setFeedback({ type: 'wrong', text: `Ошибка! Правильно: ${questions[currentIndex].a}` });
+    }
+  };
+
+  const nextQuestion = async () => {
+    if (currentIndex < 9) {
+      const nextIdx = currentIndex + 1;
+      setCurrentIndex(nextIdx);
+      setFeedback(null);
+      setInputValue('');
+      if (questions[nextIdx].audio) speak(questions[nextIdx].audio);
+    } else {
+      const timeSpent = Math.floor((Date.now() - startTime) / 1000);
+      const finalScore = score + (feedback?.type === 'correct' ? 1 : 0);
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'scores'), {
+        name: studentInfo.name,
+        grade: studentInfo.grade,
+        score: finalScore,
+        mode: currentMode,
+        timeSpent,
+        timestamp: serverTimestamp()
+      });
+      setView('results');
+    }
+  };
+
+  const filteredLeaderboard = leaderboard
+    .filter(item => teacherFilter === 'all' ? true : item.mode === parseInt(teacherFilter))
+    .sort((a, b) => b.score - a.score || a.timeSpent - b.timeSpent);
+
+  if (view === 'teacherAuth') {
+    return (
+      <div className="min-h-screen bg-[#0f172a] flex items-center justify-center p-6 text-white">
+        <div className="w-full max-w-sm bg-[#1e293b] p-8 rounded-[32px] shadow-2xl border border-white/10">
+          <div className="text-center mb-6">
+            <div className="text-4xl mb-2">🔐</div>
+            <h2 className="text-xl font-bold uppercase tracking-widest">Вход для учителя</h2>
+          </div>
+          <input 
+            type="password"
+            autoFocus
+            value={teacherPass}
+            onChange={(e) => setTeacherPass(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleTeacherLogin()}
+            className="w-full p-4 bg-slate-700/50 rounded-2xl mb-4 border border-white/10 focus:border-blue-500 outline-none text-center text-xl"
+            placeholder="Код"
+          />
+          {teacherError && <p className="text-red-400 text-sm text-center mb-4">Неверный код!</p>}
+          <div className="grid grid-cols-2 gap-3">
+            <button onClick={() => setView('login')} className="py-4 bg-slate-700 rounded-2xl font-bold">Назад</button>
+            <button onClick={handleTeacherLogin} className="py-4 bg-blue-600 rounded-2xl font-bold">Войти</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === 'teacher') {
+    return (
+      <div className="min-h-screen bg-[#0f172a] text-white p-4 md:p-8">
+        <div className="max-w-6xl mx-auto">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-8 gap-4">
+            <div>
+                <h1 className="text-3xl font-black text-blue-400 uppercase">Результаты</h1>
+                <p className="text-slate-400 text-sm">Успеваемость учеников по режимам</p>
+            </div>
+            <button onClick={() => {setView('login'); setTeacherPass('');}} className="px-6 py-3 bg-slate-800 rounded-2xl font-bold border border-white/5">Выход</button>
+          </div>
+
+          <div className="flex flex-wrap gap-2 mb-6">
+            <button 
+              onClick={() => setTeacherFilter('all')}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all border ${teacherFilter === 'all' ? 'bg-white text-black border-white' : 'bg-slate-800 border-white/5 text-slate-400'}`}
+            >
+              Все режимы
+            </button>
+            {Object.entries(MODE_INFO).map(([id, m]) => (
+                <button 
+                  key={id}
+                  onClick={() => setTeacherFilter(id)}
+                  className={`px-4 py-2 rounded-xl text-xs font-bold transition-all border ${teacherFilter === id ? 'bg-blue-600 border-blue-400' : 'bg-slate-800 border-white/5 text-slate-400'}`}
+                >
+                  {m.title}
+                </button>
+            ))}
+          </div>
+          
+          <div className="bg-[#1e293b] rounded-[32px] overflow-hidden border border-white/5 shadow-2xl">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead className="bg-slate-800/50 text-slate-400 text-[10px] uppercase tracking-widest">
+                  <tr>
+                    <th className="py-5 px-6">Место</th>
+                    <th className="py-5 px-6">Ученик</th>
+                    <th className="py-5 px-6">Класс</th>
+                    <th className="py-5 px-6">Режим</th>
+                    <th className="py-5 px-6">Баллы</th>
+                    <th className="py-5 px-6">Время</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {filteredLeaderboard.map((item, idx) => (
+                    <tr key={item.id} className="hover:bg-white/5 transition-colors">
+                      <td className="py-5 px-6 font-bold text-slate-500">#{idx + 1}</td>
+                      <td className="py-5 px-6 font-bold">{item.name}</td>
+                      <td className="py-5 px-6"><span className="px-2 py-1 bg-slate-700 rounded text-xs font-bold">{item.grade}</span></td>
+                      <td className="py-5 px-6">
+                        <span className={`text-[10px] px-3 py-1 rounded-full font-black uppercase ${item.mode === 1 ? 'bg-blue-500/20 text-blue-400' : item.mode === 2 ? 'bg-emerald-500/20 text-emerald-400' : item.mode === 3 ? 'bg-purple-500/20 text-purple-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                          {MODE_INFO[item.mode].title}
+                        </span>
+                      </td>
+                      <td className="py-5 px-6 text-green-400 font-black">{item.score}/10</td>
+                      <td className="py-5 px-6 text-slate-400 font-medium">{item.timeSpent}с</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {filteredLeaderboard.length === 0 && (
+                <div className="py-20 text-center text-slate-500 font-bold uppercase tracking-widest">Нет результатов</div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      <nav className="bg-gradient-to-r from-[#0039a6] to-[#d52b1e] p-4 text-white shadow-xl sticky top-0 z-50">
+        <div className="max-w-xl mx-auto flex justify-between items-center">
+            <div className="flex items-center gap-3">
+                <div className="text-2xl">🇷🇺</div>
+                <div>
+                    <h1 className="text-sm font-black uppercase tracking-tighter">Русский Язык</h1>
+                    <p className="text-[10px] opacity-90 uppercase font-bold tracking-widest">КОГДА БУДЕТ УРОК РУССКОГО ЯЗЫКА?</p>
+                </div>
+            </div>
+            {view === 'login' || view === 'menu' ? (
+                <button onClick={() => setView('teacherAuth')} className="bg-white/10 px-3 py-1 rounded-lg text-[10px] font-black border border-white/20 uppercase">Учитель</button>
+            ) : null}
+        </div>
+      </nav>
+
+      <main className="flex-grow flex items-center justify-center p-4">
+        {view === 'login' && (
+          <div className="w-full max-w-md bg-white rounded-[40px] p-10 shadow-2xl border border-slate-100">
+            <div className="text-center space-y-4 mb-8">
+                <div className="text-6xl animate-bounce">🇷🇺</div>
+                <h2 className="text-4xl font-black text-slate-900">Привет!</h2>
+                <p className="text-slate-400 font-bold">Сайн уу! Нэр болон ангиа сонгоно уу.</p>
+            </div>
+            <div className="space-y-6">
+                <input 
+                    type="text" 
+                    value={studentInfo.name}
+                    onChange={(e) => setStudentInfo({...studentInfo, name: e.target.value})}
+                    className="w-full p-5 bg-slate-50 border-2 border-transparent focus:border-blue-500 rounded-3xl outline-none transition-all text-xl font-bold text-center"
+                    placeholder="Твоё имя / Чиний нэр"
+                />
+                <div className="grid grid-cols-5 gap-2">
+                    {['7-А', '7-Б', '7-В', '7-Г', '7-Д'].map(g => (
+                        <button 
+                            key={g}
+                            onClick={() => setStudentInfo({...studentInfo, grade: g})}
+                            className={`py-4 rounded-2xl font-black transition-all ${studentInfo.grade === g ? 'bg-blue-600 text-white shadow-lg scale-105' : 'bg-slate-100 text-slate-400'}`}
+                        >
+                            {g}
+                        </button>
+                    ))}
+                </div>
+                <button 
+                    disabled={!studentInfo.name.trim()}
+                    onClick={() => setView('menu')}
+                    className="w-full py-6 bg-[#0039a6] text-white font-black text-xl rounded-3xl shadow-2xl disabled:opacity-30 transition-all uppercase tracking-widest"
+                >
+                    Начать / Эхлэх
+                </button>
+            </div>
+          </div>
+        )}
+
+        {view === 'menu' && (
+          <div className="w-full max-w-md space-y-4">
+            <div className="bg-white p-6 rounded-[32px] shadow-lg flex items-center gap-4 border border-slate-100">
+                <div className="w-14 h-14 bg-blue-50 rounded-2xl flex items-center justify-center text-2xl shadow-inner">👤</div>
+                <div>
+                    <h3 className="font-black text-slate-800 text-xl">{studentInfo.name}</h3>
+                    <p className="text-xs font-black text-blue-600 uppercase tracking-widest">{studentInfo.grade} 7-ОЙ КЛАСС</p>
+                </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3">
+                {Object.entries(MODE_INFO).map(([id, m]) => (
+                    <button 
+                        key={id}
+                        onClick={() => startExercise(parseInt(id))}
+                        className="w-full bg-white p-6 rounded-[32px] flex items-center gap-5 shadow-sm hover:shadow-xl transition-all border border-slate-100 active:scale-95 group text-left"
+                    >
+                        <div className={`w-16 h-16 rounded-[24px] bg-slate-50 group-hover:bg-blue-50 flex items-center justify-center text-3xl transition-colors shadow-inner`}>
+                            {m.icon}
+                        </div>
+                        <div>
+                            <div className="font-black text-slate-800 text-xl leading-tight">{m.title}</div>
+                            <div className="text-[10px] font-black text-slate-400 uppercase tracking-tighter mt-1">{m.sub}</div>
+                        </div>
+                    </button>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {view === 'exercise' && questions[currentIndex] && (
+            <div className="w-full max-w-md bg-white rounded-[40px] p-8 shadow-2xl relative border border-slate-100">
+                <div className="flex justify-between items-center mb-10">
+                    <button onClick={() => setView('menu')} className="w-10 h-10 flex items-center justify-center bg-slate-100 text-slate-400 rounded-xl hover:bg-red-50 hover:text-red-500 transition-all font-bold">✕</button>
+                    <div className="flex-grow mx-6">
+                        <div className="h-2 bg-slate-100 rounded-full overflow-hidden shadow-inner">
+                            <div className="h-full bg-gradient-to-r from-blue-600 to-red-600 transition-all duration-500" style={{width: `${(currentIndex + 1) * 10}%`}}></div>
+                        </div>
+                    </div>
+                    <span className="text-xs font-black text-slate-300">{currentIndex + 1}/10</span>
+                </div>
+
+                <div className="min-h-[300px] flex flex-col justify-center items-center text-center">
+                    {questions[currentIndex].audio && (
+                        <button onClick={() => speak(questions[currentIndex].audio)} className="w-24 h-24 bg-blue-50 text-4xl rounded-[32px] mb-8 flex items-center justify-center border-4 border-blue-100 shadow-xl active:scale-90 transition-transform hover:bg-blue-100">🔊</button>
+                    )}
+                    
+                    {currentMode === 1 && (
+                        <div className="text-2xl font-black text-slate-700 leading-relaxed px-4">
+                            {questions[currentIndex].q.split('...').map((part, i, arr) => (
+                                <React.Fragment key={i}>
+                                    {part}
+                                    {i < arr.length - 1 && (
+                                        <input 
+                                            autoFocus
+                                            type="text"
+                                            value={inputValue}
+                                            onChange={(e) => setInputValue(e.target.value)}
+                                            onKeyDown={(e) => e.key === 'Enter' && checkAnswer(inputValue)}
+                                            className="w-36 border-b-4 border-blue-500 text-center outline-none bg-transparent focus:border-red-500 mx-2 text-blue-600 transition-colors"
+                                            placeholder="..."
+                                        />
+                                    )}
+                                </React.Fragment>
+                            ))}
+                        </div>
+                    )}
+
+                    {(currentMode === 2 || currentMode === 3) && (
+                        <div className="w-full space-y-3">
+                            {questions[currentIndex].options.map(opt => (
+                                <button 
+                                    key={opt}
+                                    disabled={!!feedback}
+                                    onClick={() => checkAnswer(opt)}
+                                    className={`w-full py-5 px-6 rounded-2xl font-black text-lg border-2 transition-all ${feedback ? (opt === questions[currentIndex].a ? 'bg-green-500 border-green-700 text-white' : opt === inputValue ? 'bg-red-500 border-red-700 text-white opacity-50' : 'bg-slate-50 border-slate-200 text-slate-200') : 'bg-white border-slate-100 text-slate-700 hover:border-blue-500 active:scale-95 shadow-sm'}`}
+                                >
+                                    {opt}
+                                </button>
+                            ))}
+                        </div>
+                    )}
+
+                    {currentMode === 4 && (
+                        <div className="w-full space-y-8">
+                            <h3 className="text-3xl font-black text-slate-900 tracking-tight">{questions[currentIndex].q}</h3>
+                            <input 
+                                autoFocus
+                                type="text"
+                                value={inputValue}
+                                onChange={(e) => setInputValue(e.target.value)}
+                                onKeyDown={(e) => e.key === 'Enter' && checkAnswer(inputValue)}
+                                className="w-full p-6 bg-slate-50 border-2 border-transparent focus:border-blue-500 rounded-3xl text-center text-2xl font-black outline-none transition-all shadow-inner"
+                                placeholder="Пиши здесь..."
+                            />
+                        </div>
+                    )}
+                </div>
+
+                <div className="h-16 mt-6 flex items-center justify-center">
+                    {feedback && (
+                        <div className={`px-6 py-3 rounded-2xl font-black text-lg ${feedback.type === 'correct' ? 'text-green-600 bg-green-50' : 'text-red-600 bg-red-50'} animate-bounce shadow-sm`}>
+                            {feedback.text}
+                        </div>
+                    )}
+                </div>
+
+                {(currentMode === 1 || currentMode === 4) && !feedback && (
+                    <button onClick={() => checkAnswer(inputValue)} className="w-full py-6 mt-2 bg-slate-900 text-white font-black text-xl rounded-3xl shadow-xl active:scale-95 transition-all uppercase tracking-widest">Проверить</button>
+                )}
+
+                {feedback && (
+                    <button onClick={nextQuestion} className="w-full py-6 mt-2 bg-blue-600 text-white font-black text-xl rounded-3xl shadow-2xl transition-all uppercase tracking-widest">
+                        {currentIndex === 9 ? 'Готово' : 'Дальше ➜'}
+                    </button>
+                )}
+            </div>
+        )}
+
+        {view === 'results' && (
+            <div className="w-full max-w-md bg-white rounded-[48px] p-12 shadow-2xl text-center space-y-10 border border-slate-100">
+                <div className="text-8xl animate-bounce">🏆</div>
+                <div className="space-y-2">
+                    <h2 className="text-4xl font-black text-slate-900">Молодец!</h2>
+                    <p className="text-slate-400 font-bold uppercase tracking-widest text-xs">Результат сохранён</p>
+                </div>
+                <div className="bg-blue-50 rounded-[40px] p-10 border-4 border-blue-100 shadow-inner">
+                    <div className="text-7xl font-black text-blue-600 mb-2">{score}<span className="text-2xl text-blue-300">/10</span></div>
+                    <p className="text-blue-400 font-black text-sm uppercase tracking-widest">{MODE_INFO[currentMode].title}</p>
+                </div>
+                <button onClick={() => setView('menu')} className="w-full py-6 bg-slate-900 text-white font-black text-xl rounded-[32px] shadow-2xl active:scale-95 transition-all uppercase tracking-widest">
+                    В меню
+                </button>
+            </div>
+        )}
+      </main>
+    </div>
+  );
+}
